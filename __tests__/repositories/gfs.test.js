@@ -57,6 +57,41 @@ describe("Obtain NOAA GFS data", () => {
     expect(results[10].value).toBe(0.000030000001);
   });
 
+  test("Discard invalid precipitation rates without extending the previous sample", async () => {
+    const rates = [0.0001, 2862.941544 / 10800, 178907691.312 / 10800, NaN, Infinity, -1, null, 0, 0.1, 0];
+    gfsPorts.getMetric.mockResolvedValueOnce({
+      array_format: rates.map((value, i) => ({
+        time: new Date(i * 10800 * 1000).toISOString(), lat: 47.5, lon: -122.5, value
+      }))
+    });
+
+    const results = await gfsRepository.getPrecipitationRate(47.5, -122.5);
+    expect(results.map(sample => sample.value)).toEqual([0.0001, 0, 0.1]);
+    expect(results.map(sample => sample.duration)).toEqual([10800, 10800, 10800]);
+  });
+
+  test("Skip reversed intervals and gaps longer than the sampling period", async () => {
+    gfsPorts.getMetric.mockResolvedValueOnce({
+      array_format: [0, 6, 3, 4].map(hour => ({
+        time: new Date(hour * 3600000).toISOString(), lat: 47.5, lon: -122.5, value: 0.0001
+      }))
+    });
+
+    const results = await gfsRepository.getPrecipitationRate(47.5, -122.5);
+    expect(results.map(sample => sample.duration)).toEqual([3600]);
+  });
+
+  test("Do not report dry weather when every precipitation rate is invalid", async () => {
+    gfsPorts.getMetric.mockResolvedValueOnce({
+      array_format: [
+        { time: '2025-06-04T00:00:00Z', lat: 47.5, lon: -122.5, value: NaN },
+        { time: '2025-06-04T03:00:00Z', lat: 47.5, lon: -122.5, value: 0 }
+      ]
+    });
+
+    await expect(gfsRepository.getPrecipitationRate(47.5, -122.5)).rejects.toThrow(/precipitation/i);
+  });
+
   test("Calculate wind speed", async () => {
     gfsPorts.getMetric.mockImplementation((precision, date, hour, latRange, lonRange, samples, metric, format) => {
       return Promise.resolve(mockAnyData);

@@ -4,6 +4,9 @@ const { DateTime } = require("luxon");
 const DEBUG = process.env.DEBUG ? process.env.DEBUG === 'true' : false;
 const TRACE = process.env.TRACE ? process.env.TRACE === 'true' : false;
 const consoleLog = console.log;
+// Sanity limit for interval averages: 0.1 kg/m²/s = 360 mm/h, above the
+// WMO one-hour rainfall record (https://wmo.int/asu-map?map=Rain_030).
+const MAX_PRECIPITATION_RATE = 0.1;
 
 class GfsRepository {
     constructor() {
@@ -15,10 +18,20 @@ class GfsRepository {
         this.sampleCount   = ((this.previousDays + this.futureDays) * 24) / this.durationHours;
     }
 
-    /** surface total precipitation [kg/m^2] */
+    /** surface precipitation rate [kg/m^2/s] */
     async getPrecipitationRate(lat, lon) {
         //TODO The apcpsfc would be a better fit; currently not supported in noaa-gfs-js
-        return await this.getAggregateMetric(lat, lon, 'pratesfc');
+        const samples = await this.getAggregateMetric(lat, lon, 'pratesfc');
+        // Keep the original time boundaries so a bad sample cannot extend the previous one.
+        const valid = samples.filter(({ value, duration }) =>
+            Number.isFinite(value) && value >= 0 && value <= MAX_PRECIPITATION_RATE &&
+            duration > 0 && duration <= this.durationHours * 3600
+        );
+        if (!valid.length) throw new Error("No valid GFS precipitation samples");
+        if (valid.length < samples.length) {
+            console.warn(`Discarded ${samples.length - valid.length} invalid GFS precipitation samples`);
+        }
+        return valid;
     }
 
     /** entire atmosphere (considered as a single layer) precipitable water [kg/m^2] */
